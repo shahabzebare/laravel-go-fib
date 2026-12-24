@@ -22,13 +22,11 @@ import (
 	fib "github.com/shahabzebare/laravel-go-fib"
 )
 
-var ok = httpclienttest.JSON(map[string]string{"answer": "yes"})
-
 func TestTheTokenIsRequestedAsAForm(t *testing.T) {
 	t.Parallel()
 	client, app, fake := newFIB(t, ok)
 
-	if _, err := fib.Read(app.Context(), client); err != nil {
+	if err := check(app.Context(), client); err != nil {
 		t.Fatal(err)
 	}
 
@@ -50,7 +48,7 @@ func TestOneTokenServesManyCallsUntilTenSecondsBeforeItEnds(t *testing.T) {
 	app.Freeze()
 	read := func() {
 		t.Helper()
-		if _, err := fib.Read(app.Context(), client); err != nil {
+		if err := check(app.Context(), client); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -78,9 +76,9 @@ func TestTwentyCallsAtOnceFetchOneToken(t *testing.T) {
 
 			return tokens(req)
 		})).
-		Respond("*/things*", ok)
+		Respond("*/protected/*", ok)
 
-	for i, err := range atOnce(20, func() error { _, err := fib.Read(app.Context(), client); return err }) {
+	for i, err := range atOnce(20, func() error { return check(app.Context(), client) }) {
 		if err != nil {
 			t.Errorf("call %d: %v", i, err)
 		}
@@ -98,7 +96,7 @@ func TestCallsThatWaitShareAFailedTokenRequest(t *testing.T) {
 		return httpclienttest.Status(401)
 	}))
 
-	for _, err := range atOnce(20, func() error { _, err := fib.Read(app.Context(), client); return err }) {
+	for _, err := range atOnce(20, func() error { return check(app.Context(), client) }) {
 		if _, refused := errors.AsType[*fib.APIError](err); !refused {
 			t.Errorf("got %v, want an APIError", err)
 		}
@@ -126,12 +124,12 @@ func TestACallerThatGivesUpDoesNotFailTheOthers(t *testing.T) {
 
 			return tokens(req)
 		})).
-		Respond("*/things*", ok)
+		Respond("*/protected/*", ok)
 
 	failed, waited := make(chan error, 1), make(chan error, 1)
-	go func() { _, err := fib.Read(first, client); failed <- err }()
+	go func() { failed <- check(first, client) }()
 	<-asked
-	go func() { _, err := fib.Read(app.Context(), client); waited <- err }()
+	go func() { waited <- check(app.Context(), client) }()
 	time.Sleep(50 * time.Millisecond)
 	cancel()
 	close(release)
@@ -158,11 +156,11 @@ func TestAWaitingCallStopsWhenItsContextEnds(t *testing.T) {
 		}))
 
 	leader := make(chan struct{})
-	go func() { defer close(leader); _, _ = fib.Read(app.Context(), client) }()
+	go func() { defer close(leader); _ = check(app.Context(), client) }()
 	<-asked
 	ctx, cancel := context.WithTimeout(app.Context(), 20*time.Millisecond)
 	defer cancel()
-	_, err := fib.Read(ctx, client)
+	err := check(ctx, client)
 	close(release)
 	<-leader
 
@@ -179,7 +177,7 @@ func TestARefusedTokenIsReplacedOnce(t *testing.T) {
 			t.Parallel()
 			client, app, fake := newFIB(t, httpclienttest.NewSequence(httpclienttest.Status(401), ok))
 
-			if _, err := send(app.Context(), client); err != nil {
+			if err := send(app.Context(), client); err != nil {
 				t.Fatal(err)
 			}
 			if _, got := sent(fake); !slices.Equal(got, []string{"Bearer token-1", "Bearer token-2"}) {
@@ -190,7 +188,7 @@ func TestARefusedTokenIsReplacedOnce(t *testing.T) {
 			t.Parallel()
 			client, app, fake := newFIB(t, httpclienttest.Status(401))
 
-			_, err := send(app.Context(), client)
+			err := send(app.Context(), client)
 			if refused, is := errors.AsType[*fib.APIError](err); !is || refused.Status != 401 || errors.Is(err, fib.ErrResultUnknown) {
 				t.Errorf("got %v, want a 401 with a known result", err)
 			}
@@ -211,7 +209,7 @@ func TestCallsRefusedAtOnceShareTheNewToken(t *testing.T) {
 		return ok
 	}))
 
-	for _, err := range atOnce(20, func() error { _, err := fib.Write(app.Context(), client); return err }) {
+	for _, err := range atOnce(20, func() error { return create(app.Context(), client) }) {
 		if err != nil {
 			t.Error(err)
 		}
@@ -225,18 +223,18 @@ func TestOnlyRepeatableCallsAreRepeated(t *testing.T) {
 	t.Parallel()
 
 	for _, test := range []struct {
-		name          string
-		answer        httpclienttest.Answer
-		reads, writes int
-		unknown       bool
+		name    string
+		answer  httpclienttest.Answer
+		reads   int
+		unknown bool
 	}{
-		{"no answer", httpclienttest.FailedConnection(), 3, 1, true},
-		{"500", httpclienttest.Status(500), 3, 1, true},
-		{"503", httpclienttest.Status(503), 3, 1, true},
-		{"429", httpclienttest.Status(429), 3, 1, false},
-		{"404", httpclienttest.Status(404), 1, 1, false},
-		{"406", httpclienttest.Status(406), 1, 1, false},
-		{"a long wait", httpclienttest.Status(503).WithHeader("Retry-After", "60"), 1, 1, true},
+		{"no answer", httpclienttest.FailedConnection(), 3, true},
+		{"500", httpclienttest.Status(500), 3, true},
+		{"503", httpclienttest.Status(503), 3, true},
+		{"429", httpclienttest.Status(429), 3, false},
+		{"404", httpclienttest.Status(404), 1, false},
+		{"406", httpclienttest.Status(406), 1, false},
+		{"a long wait", httpclienttest.Status(503).WithHeader("Retry-After", "60"), 1, true},
 	} {
 		// The application's own client may repeat every request.
 		for _, eager := range []bool{false, true} {
@@ -251,18 +249,20 @@ func TestOnlyRepeatableCallsAreRepeated(t *testing.T) {
 				})
 
 				client, app, fake := newFIB(t, test.answer, http)
-				_, err := fib.Read(app.Context(), client)
+				err := check(app.Context(), client)
 				if err == nil || errors.Is(err, fib.ErrResultUnknown) {
-					t.Errorf("the read got %v, want an error with a known result", err)
+					t.Errorf("the check got %v, want an error with a known result", err)
 				}
 				assertSent(t, fake, 1, test.reads)
 
-				client, app, fake = newFIB(t, test.answer, http)
-				_, err = fib.Write(app.Context(), client)
-				if err == nil || errors.Is(err, fib.ErrResultUnknown) != test.unknown || strings.Contains(err.Error(), "result is unknown") != test.unknown {
-					t.Errorf("the write got %v, want unknown=%t", err, test.unknown)
+				for name, write := range writes {
+					client, app, fake := newFIB(t, test.answer, http)
+					err := write(app.Context(), client)
+					if err == nil || errors.Is(err, fib.ErrResultUnknown) != test.unknown || strings.Contains(err.Error(), "result is unknown") != test.unknown {
+						t.Errorf("%s got %v, want unknown=%t", name, err, test.unknown)
+					}
+					assertSent(t, fake, 1, 1)
 				}
-				assertSent(t, fake, 1, test.writes)
 			})
 		}
 	}
@@ -278,9 +278,9 @@ func TestTheTokenRequestIsRepeated(t *testing.T) {
 			app := newApp(t, client, credentials)
 			fake := httpclienttest.New(app).
 				Respond("*/token", httpclienttest.NewSequence(httpclienttest.FailedConnection(), httpclienttest.Status(503), newTokens(60))).
-				Respond("*/things*", ok)
+				Respond("*/protected/*", ok)
 
-			if _, err := send(app.Context(), client); err != nil {
+			if err := send(app.Context(), client); err != nil {
 				t.Fatal(err)
 			}
 			assertSent(t, fake, 3, 1)
@@ -294,7 +294,7 @@ func TestAFailedTokenRequestLeavesTheResultKnown(t *testing.T) {
 	app := newApp(t, client, credentials)
 	fake := httpclienttest.New(app).Respond("*/token", httpclienttest.Status(500))
 
-	_, err := fib.Write(app.Context(), client)
+	err := create(app.Context(), client)
 	if failed, is := errors.AsType[*fib.APIError](err); !is || failed.Operation != "token" || errors.Is(err, fib.ErrResultUnknown) {
 		t.Errorf("got %v, want a token error with a known result", err)
 	}
@@ -309,7 +309,7 @@ func TestATokenAnswerThatCannotBeReadIsAnError(t *testing.T) {
 		app := newApp(t, client, credentials)
 		httpclienttest.New(app).Respond("*/token", httpclienttest.Text(body))
 
-		_, err := fib.Read(app.Context(), client)
+		err := check(app.Context(), client)
 		if _, is := errors.AsType[*fib.InvalidAnswerError](err); !is || strings.Contains(everything(err), "secret-body") {
 			t.Errorf("%q: got %v, want an InvalidAnswerError without the body", body, everything(err))
 		}
@@ -329,7 +329,7 @@ func TestARedirectIsNotFollowed(t *testing.T) {
 
 	client := fib.New()
 	app := newApp(t, client, credentials, laraveltest.Env(map[string]string{"FIB_BASE_URL": server.URL + "/"}))
-	_, err := fib.Read(app.Context(), client)
+	err := check(app.Context(), client)
 
 	if failed, is := errors.AsType[*fib.APIError](err); !is || failed.Status != http.StatusTemporaryRedirect || followed.Load() {
 		t.Errorf("got %v, followed=%t, want a 307 that isn't followed", err, followed.Load())
@@ -351,7 +351,7 @@ func TestTheFirstCallNamesTheMissingVariables(t *testing.T) {
 		app := newApp(t, client, laraveltest.Env(test.env))
 		fake := httpclienttest.New(app)
 
-		_, err := fib.Read(app.Context(), client)
+		err := check(app.Context(), client)
 		missing, is := errors.AsType[*fib.MissingSettingsError](err)
 		if !is || !slices.Equal(missing.Variables, test.want) || !strings.Contains(err.Error(), strings.Join(test.want, " and ")) {
 			t.Errorf("got %v, want an error that names %v", err, test.want)
@@ -372,7 +372,7 @@ func TestErrorsKeepFIBsDetailsOutOfTheirText(t *testing.T) {
 		"paidBy": map[string]string{"name": name, "iban": iban},
 	}).WithStatus(406))
 
-	_, err := fib.Write(app.Context(), client)
+	err := create(app.Context(), client)
 	failed, is := errors.AsType[*fib.APIError](err)
 	if !is || failed.TraceID != "trace-42" || len(failed.Details) != 2 || failed.Details[0].Detail != "paid by "+iban {
 		t.Fatalf("got %v with details, want FIB's own", err)
@@ -405,7 +405,7 @@ func TestABrokenAnswerIsNotQuoted(t *testing.T) {
 
 	client := fib.New()
 	app := newApp(t, client, credentials, laraveltest.Env(map[string]string{"FIB_BASE_URL": server.URL}))
-	_, err := fib.Read(app.Context(), client)
+	err := check(app.Context(), client)
 
 	if _, is := errors.AsType[*fib.NoAnswerError](err); !is || strings.Contains(everything(err), "Ahmed") {
 		t.Errorf("got %s, want a NoAnswerError without the answer", everything(err))
@@ -421,6 +421,7 @@ func TestErrorsChooseTheirStatus(t *testing.T) {
 	}{
 		{&fib.APIError{Status: 404}, 502},
 		{&fib.InvalidAnswerError{}, 502},
+		{&fib.InvalidInputError{}, 422},
 		{&fib.NoAnswerError{}, 503},
 		{&fib.MissingSettingsError{}, 500},
 	} {
@@ -428,12 +429,6 @@ func TestErrorsChooseTheirStatus(t *testing.T) {
 			t.Errorf("%T: got %d, want %d", test.err, got, test.want)
 		}
 	}
-}
-
-// calls holds a call of each kind.
-var calls = map[string]func(context.Context, *fib.Client) (*httpclient.Response, error){
-	"read":  fib.Read,
-	"write": fib.Write,
 }
 
 // atOnce runs fn in count goroutines and returns their errors.
