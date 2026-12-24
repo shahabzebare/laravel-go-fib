@@ -15,10 +15,10 @@ A package that connects [Laravel Go](https://laravel.com/go/docs) applications t
 
 ## Install
 
-You need Go 1.27 or newer and a Laravel Go application. Add the module:
+You need Go 1.27 or newer and a Laravel Go application. There's no release yet, so add the newest commit of the module:
 
 ```shell
-go get github.com/shahabzebare/laravel-go-fib
+go get github.com/shahabzebare/laravel-go-fib@main
 ```
 
 Then list the package in `bootstrap/app.go`:
@@ -37,6 +37,25 @@ func Options() laravel.Options {
 		// ...
 	}
 }
+```
+
+### With a coding agent
+
+The package comes with an [Agent Skill](https://agentskills.io) that installs it, adds the settings and checks the result. Paste this prompt into your coding agent, in your application's directory:
+
+```text
+Download https://raw.githubusercontent.com/shahabzebare/laravel-go-fib/main/.agents/skills/installing-laravel-go-fib/SKILL.md into .agents/skills/installing-laravel-go-fib/SKILL.md, list `installing-laravel-go-fib` under the Skills section of AGENTS.md if it isn't already there, and then follow that skill to install laravel-go-fib in this application.
+```
+
+The agent leaves the credentials empty. Fill them in yourself in `.env`, and never paste them into a chat.
+
+### Update
+
+`go.mod` keeps the commit you installed. To move to the newest one:
+
+```shell
+go get github.com/shahabzebare/laravel-go-fib@main
+go mod tidy
 ```
 
 ## Settings
@@ -195,13 +214,26 @@ After an unknown cancel or refund, check the status before you try again. After 
 
 ## Test your application
 
-Fake FIB with Laravel's own HTTP fake, so your tests never contact FIB. Give the application made-up credentials, or its calls fail before they're sent:
+Fake FIB with Laravel's own HTTP fake, so your tests never contact FIB. Set the `FIB_` variables for the test too, because an application reads your real `.env` in its tests:
 
 ```go
+package feature_test
+
+import (
+	"testing"
+
+	"go.laravel.com/httpclienttest"
+	"go.laravel.com/laraveltest"
+
+	"app/tests"
+)
+
 func TestACustomerCanPay(t *testing.T) {
-	client := laraveltest.New(t, bootstrap.Options(), laraveltest.Env(map[string]string{
+	client := tests.New(t, laraveltest.Env(map[string]string{
 		"FIB_CLIENT_ID":     "test",
 		"FIB_CLIENT_SECRET": "test",
+		"FIB_ENVIRONMENT":   "stage",
+		"FIB_BASE_URL":      "",
 	}))
 	httpclienttest.New(client).
 		Respond("*/openid-connect/token", httpclienttest.JSON(map[string]any{
@@ -222,6 +254,17 @@ func TestACustomerCanPay(t *testing.T) {
 }
 ```
 
+`PreventStrayRequests` fails a request that no fake answers, so a test can't reach FIB by accident.
+
+## Go live
+
+1. Get production credentials from FIB. The ones for the stage server are separate.
+2. On your server, set `FIB_CLIENT_ID` and `FIB_CLIENT_SECRET` to them, and `FIB_ENVIRONMENT` to `production`. If you set `FIB_BASE_URL` for the stage server, remove it, because it replaces the production address too.
+3. Set `APP_URL` to your application's public https address. The address for FIB's callbacks starts with it.
+4. Run `fib:check` on the server. It should show `Environment: production` and `Server: https://fib.prod.fib.iq`.
+
+The package doesn't receive FIB's callbacks yet. Until it does, your application has to [check each payment](#check-a-payment) itself, for example when the customer comes back to your site.
+
 ## How calls to FIB work
 
 - **Token.** The package gets FIB's token when it needs one, keeps it in memory, and replaces it 10 seconds before it ends. If FIB refuses a token, the package gets a new one and sends the call once more.
@@ -239,12 +282,6 @@ func TestACustomerCanPay(t *testing.T) {
 
 The messages of these errors never hold your credentials, a token or the text of FIB's answer, so they're safe to log. `Details` holds FIB's own text, which could name a customer, so don't log it. Give FIB's support the `TraceID` when you ask about a request.
 
-## What FIB hasn't confirmed
-
-- **Limits.** FIB doesn't publish its limits for the amount, `ExpiresIn`, `RefundableFor` and `ExtraData`.
-- **Refunds and categories.** FIB's own SDK has the refund call, but its public docs don't. The categories come only from unofficial packages.
-- **Amounts.** FIB's docs send the amount as text and its SDK sends a number. The package sends a number, and reads both.
-
 ## Versions
 
 | This package | Laravel Go |
@@ -253,15 +290,20 @@ The messages of these errors never hold your credentials, a token or the text of
 
 Laravel Go is still a beta, so expect breaking changes until its first stable version.
 
-## Develop
+## What FIB hasn't confirmed
 
-```shell
-gofmt -l .
-go vet ./...
-go test -race ./...
-```
+FIB's public docs leave some things open. The package relies on these, and they could change:
 
-The tests never contact FIB's servers.
+- **The stage address.** FIB's SDK and FIB's docs give different ones, as [Settings](#settings) explains.
+- **The dev address.** It's only in FIB's SDK.
+- **The shape of an error.** The trace ID and the list of details come from unofficial packages. If FIB sends something else, those fields stay empty and the status is still right.
+- **Limits.** FIB doesn't publish its limits for the amount, `ExpiresIn`, `RefundableFor` and `ExtraData`.
+- **Refunds and categories.** FIB's own SDK has the refund call, but its public docs don't. The categories come only from unofficial packages.
+- **Amounts.** FIB's docs send the amount as text and its SDK sends a number. The package sends a number, and reads both.
+
+## Contributing
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the checks to run and the rules that every change follows. The tests never contact FIB's servers.
 
 ## License
 

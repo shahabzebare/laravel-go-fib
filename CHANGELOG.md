@@ -12,3 +12,4 @@ This file lists every notable change to this package. The format follows [Keep a
 - The package's own errors, which keep credentials and personal data out of logs.
 - The `fib:check` command, which shows the FIB server and checks the credentials.
 - Payments: `CreatePayment`, `CheckPayment`, `CancelPayment` and `RefundPayment`. Only status checks are repeated, and `ErrResultUnknown` says when FIB may have acted on a call that failed.
+- The `installing-laravel-go-fib` skill, which a coding agent follows to install the package in an application.
