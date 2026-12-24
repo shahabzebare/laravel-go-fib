@@ -34,21 +34,25 @@ func TestTheSettingsComeFromTheEnvironment(t *testing.T) {
 	t.Parallel()
 	client := fib.New()
 	newApp(t, client, laraveltest.Env(map[string]string{
-		"FIB_CLIENT_ID":     clientID,
-		"FIB_CLIENT_SECRET": clientSecret,
-		"FIB_ENVIRONMENT":   "production",
-		"FIB_BASE_URL":      "https://fib.stage.fib.iq",
-		"FIB_CALLBACK_PATH": "/hooks/fib",
-		"FIB_CALLBACK_URL":  "https://tunnel.example/hooks/fib",
+		"FIB_CLIENT_ID":         clientID,
+		"FIB_CLIENT_SECRET":     clientSecret,
+		"FIB_SSO_CLIENT_ID":     ssoClientID,
+		"FIB_SSO_CLIENT_SECRET": ssoClientSecret,
+		"FIB_ENVIRONMENT":       "production",
+		"FIB_BASE_URL":          "https://fib.stage.fib.iq",
+		"FIB_CALLBACK_PATH":     "/hooks/fib",
+		"FIB_CALLBACK_URL":      "https://tunnel.example/hooks/fib",
 	}))
 
 	want := fib.Config{
-		ClientID:     clientID,
-		ClientSecret: clientSecret,
-		Environment:  fib.Production,
-		BaseURL:      "https://fib.stage.fib.iq",
-		CallbackPath: "/hooks/fib",
-		CallbackURL:  "https://tunnel.example/hooks/fib",
+		ClientID:        clientID,
+		ClientSecret:    clientSecret,
+		SSOClientID:     ssoClientID,
+		SSOClientSecret: ssoClientSecret,
+		Environment:     fib.Production,
+		BaseURL:         "https://fib.stage.fib.iq",
+		CallbackPath:    "/hooks/fib",
+		CallbackURL:     "https://tunnel.example/hooks/fib",
 	}
 	if got := fib.Settings(client); got != want {
 		t.Errorf("got %v, want %v", got, want)
@@ -126,7 +130,10 @@ func TestALocalServerMayUseHTTP(t *testing.T) {
 func TestPrintingTheSettingsHidesTheCredentials(t *testing.T) {
 	t.Parallel()
 	client := fib.New()
-	newApp(t, client, credentials)
+	newApp(t, client, credentials, laraveltest.Env(map[string]string{
+		"FIB_SSO_CLIENT_ID":     ssoClientID,
+		"FIB_SSO_CLIENT_SECRET": ssoClientSecret,
+	}))
 	settings := fib.Settings(client)
 
 	var printed bytes.Buffer
@@ -143,7 +150,7 @@ func TestPrintingTheSettingsHidesTheCredentials(t *testing.T) {
 		slog.New(slog.NewJSONHandler(&printed, nil)).Info("settings", "value", value)
 	}
 
-	for _, secret := range []string{clientID, clientSecret, fmt.Sprintf("%x", clientSecret)} {
+	for _, secret := range []string{clientID, clientSecret, ssoClientID, ssoClientSecret, fmt.Sprintf("%x", clientSecret), fmt.Sprintf("%x", ssoClientSecret)} {
 		if strings.Contains(printed.String(), secret) {
 			t.Errorf("the output shows %q:\n%s", secret, &printed)
 		}

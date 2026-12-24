@@ -27,8 +27,8 @@ var servers = map[Environment]string{
 	Production: "https://fib.prod.fib.iq",
 }
 
-// Config is the package's settings. Printing it never shows the client ID or
-// the secret.
+// Config is the package's settings. Printing it never shows the client IDs or
+// the secrets.
 type Config struct {
 	// ClientID and ClientSecret are the payment credentials from FIB.
 	// FIB_CLIENT_ID and FIB_CLIENT_SECRET set them. An application starts
@@ -36,6 +36,11 @@ type Config struct {
 	// [*MissingSettingsError].
 	ClientID     string `json:"-"`
 	ClientSecret string `json:"-"`
+	// SSOClientID and SSOClientSecret are the separate credentials for Login
+	// with FIB. FIB_SSO_CLIENT_ID and FIB_SSO_CLIENT_SECRET set them, and only
+	// [Client.StartLogin] and [Client.CheckLogin] need them.
+	SSOClientID     string `json:"-"`
+	SSOClientSecret string `json:"-"`
 	// Environment chooses FIB's server. FIB_ENVIRONMENT sets it, and it is
 	// [Stage] unless set.
 	Environment Environment
@@ -53,8 +58,8 @@ type Config struct {
 
 // Format hides the credentials from every fmt verb.
 func (c Config) Format(f fmt.State, _ rune) {
-	_, _ = fmt.Fprintf(f, "fib.Config{Environment:%q BaseURL:%q CallbackPath:%q CallbackURL:%q ClientID:%s ClientSecret:%s}",
-		string(c.Environment), c.BaseURL, c.CallbackPath, c.CallbackURL, presence(c.ClientID), presence(c.ClientSecret))
+	_, _ = fmt.Fprintf(f, "fib.Config{Environment:%q BaseURL:%q CallbackPath:%q CallbackURL:%q ClientID:%s ClientSecret:%s SSOClientID:%s SSOClientSecret:%s}",
+		string(c.Environment), c.BaseURL, c.CallbackPath, c.CallbackURL, presence(c.ClientID), presence(c.ClientSecret), presence(c.SSOClientID), presence(c.SSOClientSecret))
 }
 
 func presence(value string) string {
@@ -70,12 +75,14 @@ func presence(value string) string {
 func readConfig(app *laravel.Registrar, configure []func(cfg *Config)) (Config, error) {
 	env := app.Env()
 	cfg := Config{
-		ClientID:     env.String("FIB_CLIENT_ID"),
-		ClientSecret: env.String("FIB_CLIENT_SECRET"),
-		Environment:  Environment(env.String("FIB_ENVIRONMENT", string(Stage))),
-		BaseURL:      env.String("FIB_BASE_URL"),
-		CallbackPath: env.String("FIB_CALLBACK_PATH", "/fib/callback"),
-		CallbackURL:  env.String("FIB_CALLBACK_URL"),
+		ClientID:        env.String("FIB_CLIENT_ID"),
+		ClientSecret:    env.String("FIB_CLIENT_SECRET"),
+		SSOClientID:     env.String("FIB_SSO_CLIENT_ID"),
+		SSOClientSecret: env.String("FIB_SSO_CLIENT_SECRET"),
+		Environment:     Environment(env.String("FIB_ENVIRONMENT", string(Stage))),
+		BaseURL:         env.String("FIB_BASE_URL"),
+		CallbackPath:    env.String("FIB_CALLBACK_PATH", "/fib/callback"),
+		CallbackURL:     env.String("FIB_CALLBACK_URL"),
 	}
 	for _, change := range configure {
 		change(&cfg)
@@ -157,14 +164,24 @@ func (c Config) server() string {
 	return servers[c.Environment]
 }
 
-// missing returns an error that names the credentials without a value, or nil.
+// missing returns an error that names the payment credentials without a value,
+// or nil.
 func (c Config) missing() error {
+	return missing("FIB_CLIENT_ID", c.ClientID, "FIB_CLIENT_SECRET", c.ClientSecret)
+}
+
+// missingSSO does the same for the credentials of Login with FIB.
+func (c Config) missingSSO() error {
+	return missing("FIB_SSO_CLIENT_ID", c.SSOClientID, "FIB_SSO_CLIENT_SECRET", c.SSOClientSecret)
+}
+
+func missing(idVariable, id, secretVariable, secret string) error {
 	var variables []string
-	if c.ClientID == "" {
-		variables = append(variables, "FIB_CLIENT_ID")
+	if id == "" {
+		variables = append(variables, idVariable)
 	}
-	if c.ClientSecret == "" {
-		variables = append(variables, "FIB_CLIENT_SECRET")
+	if secret == "" {
+		variables = append(variables, secretVariable)
 	}
 	if len(variables) == 0 {
 		return nil
