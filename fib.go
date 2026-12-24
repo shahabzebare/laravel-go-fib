@@ -35,6 +35,7 @@ func (c *Client) Register(app *laravel.Registrar) error {
 
 	app.Services(c)
 	app.Commands(&checkCommand{client: c})
+	app.Bare(c.routes)
 
 	return nil
 }

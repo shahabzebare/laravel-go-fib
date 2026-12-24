@@ -3,13 +3,12 @@
 A package that connects [Laravel Go](https://laravel.com/go/docs) applications to the First Iraqi Bank (FIB) API. It's unofficial: FIB didn't make it and doesn't endorse it.
 
 > [!WARNING]
-> This package is under construction. It can create, check, cancel and refund payments, but it doesn't receive FIB's callbacks yet, and there's no release.
+> This package has no release yet, and it hasn't been tried with a real payment on FIB's stage server.
 
 ## Planned
 
 | Version | What it adds |
 | --- | --- |
-| 0.1 | Receive FIB's callbacks, and tell your application when a payment changes |
 | 0.2 | Login with FIB |
 | 0.3 | Payouts, marked experimental |
 
@@ -55,10 +54,10 @@ These are all the settings:
 | `FIB_CLIENT_ID`, `FIB_CLIENT_SECRET` | none | Your payment credentials from FIB |
 | `FIB_ENVIRONMENT` | `stage` | `dev`, `stage` or `production` |
 | `FIB_BASE_URL` | none | Replaces the server address. It must use https, except on localhost |
-| `FIB_CALLBACK_PATH` | `/fib/callback` | Where your application will receive FIB's callbacks |
+| `FIB_CALLBACK_PATH` | `/fib/callback` | Where your application receives FIB's callbacks |
 | `FIB_CALLBACK_URL` | `APP_URL` and the path | The full public address of that path, such as a tunnel's while you develop |
 
-The package sends the callback address to FIB with each payment. It comes from your settings and never from a request, so a visitor can't redirect FIB's callbacks. The route that receives them isn't built yet, so for now FIB gets a `404` there.
+The package sends the callback address to FIB with each payment. It comes from your settings and never from a request, so a visitor can't redirect FIB's callbacks.
 
 Your application starts without credentials, and the first call to FIB then returns an error that names the missing variable. A wrong value, such as an unknown environment, stops the application at startup.
 
@@ -143,6 +142,79 @@ These are the fields of `fib.NewPayment`. Only `Amount` is required:
 
 FIB has limits of its own, such as for the shortest `ExpiresIn`. The package doesn't guess them: FIB refuses the payment, and you get its answer as an `*fib.APIError`.
 
+## Handle `PaymentUpdated`
+
+FIB calls your application when a payment changes. The package adds the route for that, `POST /fib/callback`, with the name `fib.callback`. FIB doesn't sign its callbacks, so anyone could send a fake one. That's why the package takes only the payment's ID from a callback, asks FIB for the status, and then sends the `fib.PaymentUpdated` event with FIB's answer.
+
+Listen for the event to mark the order as paid:
+
+```go
+// listeners/mark_order_paid.go
+package listeners
+
+import (
+	"context"
+	"fmt"
+
+	fib "github.com/shahabzebare/laravel-go-fib"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+
+	"app/models"
+)
+
+func MarkOrderPaid(ctx context.Context, e fib.PaymentUpdated) error {
+	if e.Payment.Status != fib.StatusPaid {
+		return nil
+	}
+
+	order, err := model.Query[models.Order]().WhereEq("payment_id", e.Payment.ID).First(ctx)
+	if err != nil {
+		return err
+	}
+	if e.Payment.Amount != order.Total {
+		return fmt.Errorf("order %d costs %d IQD, but its payment is for %d IQD", order.ID, order.Total, e.Payment.Amount)
+	}
+
+	// Only one event can change the order from pending to paid.
+	changed, err := model.Query[models.Order]().
+		WhereEq("id", order.ID).
+		WhereEq("status", "pending").
+		Update(ctx, db.Values{"status": "paid"})
+	if err != nil || changed == 0 {
+		return err
+	}
+
+	// Send the receipt, prepare the delivery, and so on.
+
+	return nil
+}
+```
+
+```go
+// listeners/listeners.go
+var All = []laravel.Listener{
+	laravel.Listen(MarkOrderPaid),
+}
+```
+
+> [!IMPORTANT]
+> The event can come more than once for the same payment, also with the same status, and two can come at the same time. In your listener, find the order by the payment ID you saved, check the amount, and do nothing if the order already has that status. An older status can arrive after a newer one, so don't move a paid order back to pending when an event says `fib.StatusUnpaid`.
+
+`e.Payment` holds the same fields as the answer of `CheckPayment`, described in the next section.
+
+The route answers FIB with one of these:
+
+| Status | When |
+| --- | --- |
+| `202` | FIB confirmed the status, and every listener succeeded |
+| `400` | The body isn't JSON or has no valid payment ID |
+| `404` | FIB doesn't know the payment |
+| `503` | The check with FIB failed in any other way |
+| `500` | A listener returned an error, whatever status that error has |
+
+FIB can send the callback again after any answer but `202`. Laravel reports the error behind a `503` or a `500`, so you find it in your log. Move slow work, such as sending an email, to a [queued listener](https://laravel.com/go/docs/events#queued-listeners), so FIB gets its answer quickly.
+
 ## Check a payment
 
 ```go
@@ -193,6 +265,36 @@ if errors.Is(err, fib.ErrResultUnknown) {
 
 After an unknown cancel or refund, check the status before you try again. After an unknown create, you can create a new payment, because the customer never saw the first one.
 
+## When a callback doesn't come
+
+A callback can come late or never. `SyncPayment` asks FIB for the status and sends the same `PaymentUpdated` event as a callback, so your listener does the rest:
+
+```go
+payment, err := fib.From(r).SyncPayment(r, order.PaymentID)
+```
+
+It returns the payment too, or the error of the check or of the listener that failed. Call it from the page where the customer waits, or from a [scheduled task](https://laravel.com/go/docs/scheduling) that goes through the unpaid orders:
+
+```go
+func SyncPendingOrders(ctx context.Context) error {
+	orders, err := model.Query[models.Order]().WhereEq("status", "pending").Get(ctx)
+	if err != nil {
+		return err
+	}
+	for _, order := range orders {
+		if _, err := fib.From(ctx).SyncPayment(ctx, order.PaymentID); err != nil {
+			laravel.Report(ctx, err)
+		}
+	}
+
+	return nil
+}
+```
+
+Stop asking once the payment is paid or declined. If you only want to know the status, without an event, use `CheckPayment`.
+
+Inside a database transaction, Laravel runs the listeners after the commit. `SyncPayment` then can't return a listener's error, so call it outside one.
+
 ## Test your application
 
 Fake FIB with Laravel's own HTTP fake, so your tests never contact FIB. Give the application made-up credentials, or its calls fail before they're sent:
@@ -222,6 +324,32 @@ func TestACustomerCanPay(t *testing.T) {
 }
 ```
 
+With that fake in place, send your application a callback as FIB would, and check what your listener did:
+
+```go
+client.PostJSON("/fib/callback", map[string]any{"id": "payment-1", "status": "PAID"}).AssertAccepted()
+client.AssertDatabaseHas("orders", db.Values{"payment_id": "payment-1", "status": "paid"})
+```
+
+To check only that the event was sent, call `eventtest.New(client)` first, and then `AssertDispatched[fib.PaymentUpdated]()` on what it returns. Your listeners don't run in that test.
+
+## Develop with a tunnel
+
+FIB can't reach your own computer, so use a tunnel, such as ngrok or Cloudflare Tunnel, that gives it a public address. Put that address and the callback path in `.env`:
+
+```ini
+FIB_CALLBACK_URL=https://your-tunnel.example/fib/callback
+```
+
+FIB gets the address when you create a payment, so a payment from before the change keeps the old one. Without a tunnel, use `SyncPayment` to get the event.
+
+## Go live
+
+1. Ask FIB for production credentials, and put them in `FIB_CLIENT_ID` and `FIB_CLIENT_SECRET`.
+2. Set `FIB_ENVIRONMENT=production`, and remove `FIB_BASE_URL` and `FIB_CALLBACK_URL` if you set them while developing.
+3. Set `APP_URL` to your public address, with https.
+4. Run `laravel fib:check` on the server.
+
 ## How calls to FIB work
 
 - **Token.** The package gets FIB's token when it needs one, keeps it in memory, and replaces it 10 seconds before it ends. If FIB refuses a token, the package gets a new one and sends the call once more.
@@ -244,6 +372,7 @@ The messages of these errors never hold your credentials, a token or the text of
 - **Limits.** FIB doesn't publish its limits for the amount, `ExpiresIn`, `RefundableFor` and `ExtraData`.
 - **Refunds and categories.** FIB's own SDK has the refund call, but its public docs don't. The categories come only from unofficial packages.
 - **Amounts.** FIB's docs send the amount as text and its SDK sends a number. The package sends a number, and reads both.
+- **Callbacks.** FIB's docs don't say which answer it expects or how often it tries again. Unofficial packages say that it expects `202` and tries up to 5 times.
 
 ## Versions
 
