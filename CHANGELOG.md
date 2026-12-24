@@ -4,7 +4,11 @@ This file lists every notable change to this package. The format follows [Keep a
 
 ## [Unreleased]
 
-### Added
+### Added for 0.2
+
+- Login with FIB: `StartLogin` and `CheckLogin`, with their own `FIB_SSO_CLIENT_ID` and `FIB_SSO_CLIENT_SECRET`. The login's code stays in the visitor's session, and printing or encoding a `Person` hides the details.
+
+### Added for 0.1
 
 - A package that a Laravel Go application can install with `fib.New()` and reach with `fib.From`.
 - Settings from the environment or from functions passed to `fib.New`, checked when the application starts.

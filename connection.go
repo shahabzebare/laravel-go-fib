@@ -92,6 +92,23 @@ func (c *connection) send(ctx context.Context, call call) (*httpclient.Response,
 	return res, err
 }
 
+// sendLogin sends a call of Login with FIB and returns FIB's 2xx answer. These
+// calls carry their own credentials instead of a token.
+func (c *connection) sendLogin(ctx context.Context, call call) (*httpclient.Response, error) {
+	if err := c.cfg.missingSSO(); err != nil {
+		return nil, err
+	}
+
+	// The address can hold a login code, so RedactURL keeps it out of debug
+	// logs and traces.
+	client := c.client.URLParameters(call.parameters...).
+		BasicAuth(c.cfg.SSOClientID, c.cfg.SSOClientSecret).
+		RedactURL()
+	res, _, err := transmit(ctx, client, call, maxTries)
+
+	return res, err
+}
+
 // transmit sends a call through client, up to limit times if it's repeatable
 // and once if it isn't. It also returns how often it sent the call.
 func transmit(ctx context.Context, client *httpclient.Client, call call, limit int) (*httpclient.Response, int, error) {

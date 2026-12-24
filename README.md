@@ -3,13 +3,12 @@
 A package that connects [Laravel Go](https://laravel.com/go/docs) applications to the First Iraqi Bank (FIB) API. It's unofficial: FIB didn't make it and doesn't endorse it.
 
 > [!WARNING]
-> This package has no release yet, and it hasn't been tried with a real payment on FIB's stage server.
+> This package has no release yet, and it hasn't been tried with a real payment or login on FIB's stage server.
 
 ## Planned
 
 | Version | What it adds |
 | --- | --- |
-| 0.2 | Login with FIB |
 | 0.3 | Payouts, marked experimental |
 
 ## Install
@@ -71,6 +70,7 @@ These are all the settings:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `FIB_CLIENT_ID`, `FIB_CLIENT_SECRET` | none | Your payment credentials from FIB |
+| `FIB_SSO_CLIENT_ID`, `FIB_SSO_CLIENT_SECRET` | none | Your separate credentials for [Log in with FIB](#log-in-with-fib), if you use it |
 | `FIB_ENVIRONMENT` | `stage` | `dev`, `stage` or `production` |
 | `FIB_BASE_URL` | none | Replaces the server address. It must use https, except on localhost |
 | `FIB_CALLBACK_PATH` | `/fib/callback` | Where your application receives FIB's callbacks |
@@ -314,6 +314,131 @@ Stop asking once the payment is paid or declined. If you only want to know the s
 
 Inside a database transaction, Laravel runs the listeners after the commit. `SyncPayment` then can't return a listener's error, so call it outside one.
 
+## Log in with FIB
+
+Your visitors can log in with their FIB app instead of a password. You show a QR code or a link, they confirm in the app, and you get their details from FIB.
+
+FIB gives you separate credentials for this. Put them in `.env`:
+
+```ini
+FIB_SSO_CLIENT_ID=your-login-client-id
+FIB_SSO_CLIENT_SECRET=your-login-client-secret
+```
+
+`StartLogin` starts a login and returns what to show. `CheckLogin` returns the person who confirmed it:
+
+```go
+// handlers/fiblogin/handlers.go
+package fiblogin
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"html/template"
+	"net/http"
+
+	fib "github.com/shahabzebare/laravel-go-fib"
+	"go.laravel.com/auth"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
+
+	"app/models"
+)
+
+func Store(r *web.Request) *web.Response {
+	login, err := fib.From(r).StartLogin(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return web.View("fib-login", map[string]any{
+		"QRCode":  template.URL(login.QRCode),
+		"AppLink": login.PersonalAppLink,
+	})
+}
+
+func Check(r *web.Request) *web.Response {
+	person, err := fib.From(r).CheckLogin(r)
+	if errors.Is(err, fib.ErrLoginNotConfirmed) {
+		return web.NoContent().WithStatus(http.StatusAccepted)
+	}
+	if errors.Is(err, fib.ErrNoLogin) {
+		return web.NoContent().WithStatus(http.StatusGone)
+	}
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	user, err := findOrCreateUser(r, person)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if err := auth.Login(r, user, false); err != nil {
+		return web.Fail(err)
+	}
+
+	return web.NoContent()
+}
+
+func findOrCreateUser(ctx context.Context, person *fib.Person) (*models.User, error) {
+	user, err := model.Query[models.User]().WhereEq("iban", person.IBAN).First(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		user = models.User{Name: person.Name, IBAN: person.IBAN}
+		err = model.Create(ctx, &user)
+	}
+
+	return &user, err
+}
+```
+
+```go
+// routes/web.go
+route.Post("/login/fib", fiblogin.Store)
+route.Get("/login/fib/check", fiblogin.Check)
+```
+
+The page asks your application every few seconds if the visitor has confirmed:
+
+```html
+<!-- resources/views/fib-login.html -->
+
+<img src="{{.QRCode}}" alt="Scan this code with the FIB app">
+<a href="{{.AppLink}}">Open the FIB app</a>
+
+<script nonce="{{cspNonce}}">
+async function check() {
+	const status = await fetch('/login/fib/check').then((response) => response.status, () => 0)
+
+	if (status === 204) {
+		location = '/dashboard'
+	} else if (status === 410) {
+		location = '/login'
+	} else {
+		setTimeout(check, 3000)
+	}
+}
+
+setTimeout(check, 3000)
+</script>
+```
+
+| Answer of `CheckLogin` | Meaning |
+| --- | --- |
+| A `*fib.Person` | The person confirmed. You get the details once, and the login then leaves the session |
+| `fib.ErrLoginNotConfirmed` | Not confirmed yet, so ask again in a few seconds |
+| `fib.ErrNoLogin` | Nothing to wait for: the visitor's session has no login, it already gave its details, or it expired. Start a new one |
+| Another error | The call failed, as described in [Errors](#errors) |
+
+Whoever has a login's code can get the person's details from FIB. That's why the package keeps the code in the visitor's session, never returns it, and never reads it from a request. Both methods take the `*web.Request` and need a route with a session, as every route in `routes/web.go` has. Choose a [session driver](https://laravel.com/go/docs/session#configuration) that stores sessions on your server, such as `database`, and not `cookie`. A session holds one login at a time, so a new one replaces the one before it.
+
+`fib.Person` has the `Name`, `IBAN`, `DateOfBirth`, `PhoneNumber` and `Gender`. All of them are text, as FIB sent it, and any of them but the `IBAN` can be empty. FIB sends no ID for a customer, so the example finds the user by IBAN. Its `users` table needs an `iban` column with a unique index, and must allow a user without an email address or a password. Because all of this is personal data, printing the person or encoding it as JSON shows none of it.
+
+The call that starts a login is sent only once. After an error that matches `fib.ErrResultUnknown`, starting a new one is safe. `fib:check` doesn't try these credentials, because the only way to do that is to start a real login.
+
+> [!NOTE]
+> This is the login in FIB's own Node SDK. FIB's website describes a different one, based on OpenID Connect, which this package doesn't support.
+
 ## Test your application
 
 Fake FIB with Laravel's own HTTP fake, so your tests never contact FIB. Set the `FIB_` variables for the test too, because an application reads your real `.env` in its tests:
@@ -367,6 +492,28 @@ client.AssertDatabaseHas("orders", db.Values{"payment_id": "payment-1", "status"
 
 To check only that the event was sent, call `eventtest.New(client)` first, and then `AssertDispatched[fib.PaymentUpdated]()` on what it returns. Your listeners don't run in that test.
 
+To test a login, set `FIB_SSO_CLIENT_ID` and `FIB_SSO_CLIENT_SECRET` in the same way, and fake its two calls:
+
+```go
+httpclienttest.New(client).
+	Respond("*/external/v1/sso", httpclienttest.JSON(map[string]any{
+		"ssoAuthorizationCode": "E123ABC123AB",
+	})).
+	Respond("*/external/v1/sso/*/details", httpclienttest.NewSequence(
+		httpclienttest.Status(404),
+		httpclienttest.JSON(map[string]any{
+			"name": "Test Person",
+			"iban": "IQ23FIQB004073628710001",
+		}),
+	)).
+	PreventStrayRequests()
+
+client.Post("/login/fib", nil).AssertOK()
+client.Get("/login/fib/check").AssertAccepted()
+client.Get("/login/fib/check").AssertNoContent()
+client.AssertDatabaseHas("users", db.Values{"iban": "IQ23FIQB004073628710001"})
+```
+
 ## Develop with a tunnel
 
 FIB can't reach your own computer, so use a tunnel, such as ngrok or Cloudflare Tunnel, that gives it a public address. Put that address and the callback path in `.env`:
@@ -379,7 +526,7 @@ FIB gets the address when you create a payment, so a payment from before the cha
 
 ## Go live
 
-1. Ask FIB for production credentials. The ones for the stage server are separate. Put them in `FIB_CLIENT_ID` and `FIB_CLIENT_SECRET`.
+1. Ask FIB for production credentials. The ones for the stage server are separate. Put them in `FIB_CLIENT_ID` and `FIB_CLIENT_SECRET`, and the ones for the login in `FIB_SSO_CLIENT_ID` and `FIB_SSO_CLIENT_SECRET`.
 2. Set `FIB_ENVIRONMENT=production`, and remove `FIB_BASE_URL` and `FIB_CALLBACK_URL` if you set them while developing.
 3. Set `APP_URL` to your public address, with https.
 4. Run `fib:check` on the server. It should show `Environment: production` and `Server: https://fib.prod.fib.iq`.
@@ -387,7 +534,8 @@ FIB gets the address when you create a payment, so a payment from before the cha
 ## How calls to FIB work
 
 - **Token.** The package gets FIB's token when it needs one, keeps it in memory, and replaces it 10 seconds before it ends. If FIB refuses a token, the package gets a new one and sends the call once more.
-- **Repeats.** Status checks and requests for a token are tried up to 3 times within 30 seconds when FIB doesn't answer, or answers `429` or 5xx. Every other call is sent once.
+- **Login.** The two login calls use their own credentials and no token. The package keeps the login's code out of debug logs and traces.
+- **Repeats.** Status checks, requests for a token and for a person's login details are tried up to 3 times within 30 seconds when FIB doesn't answer, or answers `429` or 5xx. Every other call is sent once.
 
 ## Errors
 
@@ -420,6 +568,10 @@ FIB's public docs leave some things open. The package relies on these, and they 
 - **Refunds and categories.** FIB's own SDK has the refund call, but its public docs don't. The categories come only from unofficial packages.
 - **Amounts.** FIB's docs send the amount as text and its SDK sends a number. The package sends a number, and reads both.
 - **Callbacks.** FIB's docs don't say which answer it expects or how often it tries again. Unofficial packages say that it expects `202` and tries up to 5 times.
+- **Login.** The calls come from FIB's Node SDK. Its public docs don't have them.
+- **A login that isn't confirmed.** FIB doesn't say what it answers while the visitor hasn't confirmed, refuses or runs out of time. The package follows an unofficial one and takes `404`, `202` and an empty answer as "not confirmed yet", and also an answer without any details. A refused login therefore looks like one that still waits, until its time is over. If FIB sends no end time that can be read, `CheckLogin` never says that the login expired.
+- **The person's details.** FIB doesn't say how it writes the date of birth, the phone number or the gender, or whether a customer's IBAN can change. An answer with details but no IBAN is an `*fib.InvalidAnswerError`, because it could match the wrong user.
+- **`RedirectionURL`.** `StartLogin` returns it when FIB sends it, but FIB doesn't say what it's for.
 
 ## Contributing
 
