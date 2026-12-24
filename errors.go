@@ -13,9 +13,10 @@ import (
 )
 
 // ErrResultUnknown matches, with errors.Is, an error after which FIB may or may
-// not have done what the call asked. After a cancel or a refund, check the
-// status before you send it again. After creating a payment or starting a login, a
-// new one is safe, because the customer never saw the first one.
+// not have done what the call asked. After a cancel, a refund or authorizing a
+// payout, check the status before you send it again. After creating a payment or
+// starting a login, a new one is safe, because the customer never saw the first
+// one. After creating a payout, see [Client.CreatePayout].
 var ErrResultUnknown = errors.New("fib: the result is unknown")
 
 // MissingSettingsError means that a call to FIB needs credentials that the

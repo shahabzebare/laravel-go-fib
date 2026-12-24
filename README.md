@@ -3,13 +3,7 @@
 A package that connects [Laravel Go](https://laravel.com/go/docs) applications to the First Iraqi Bank (FIB) API. It's unofficial: FIB didn't make it and doesn't endorse it.
 
 > [!WARNING]
-> This package has no release yet, and it hasn't been tried with a real payment or login on FIB's stage server.
-
-## Planned
-
-| Version | What it adds |
-| --- | --- |
-| 0.3 | Payouts, marked experimental |
+> This package has no release yet, and it hasn't been tried with a real payment, login or payout on FIB's stage server.
 
 ## Install
 
@@ -273,7 +267,7 @@ A refund always returns the full amount. No error means that FIB accepted the re
 
 ## When the result is unknown
 
-The package sends each create, cancel and refund only once, because sending one again could do it twice. If FIB doesn't answer, or fails while it works on the call, nobody knows if it went through. The error then matches `fib.ErrResultUnknown`:
+The package sends each create, cancel, refund and authorize call only once, because sending one again could do it twice. If FIB doesn't answer, or fails while it works on the call, nobody knows if it went through. The error then matches `fib.ErrResultUnknown`:
 
 ```go
 err := fib.From(r).RefundPayment(r, order.PaymentID)
@@ -283,6 +277,11 @@ if errors.Is(err, fib.ErrResultUnknown) {
 ```
 
 After an unknown cancel or refund, check the status before you try again. After an unknown create, you can create a new payment, because the customer never saw the first one.
+
+Take the most care with [payouts](#send-a-payout):
+
+- **After an unknown authorize,** the money may be on its way. Ask `CheckPayout` for the status, and don't authorize again if it's `fib.PayoutAuthorized`. If it's still `fib.PayoutCreated`, FIB may not be done yet, so wait and check again before you decide.
+- **After an unknown create,** FIB may hold a payout whose ID you never got. As far as known, it sends no money, because nobody authorizes it. You can create a new one, and authorize only the ID you saved.
 
 ## When a callback doesn't come
 
@@ -439,6 +438,106 @@ The call that starts a login is sent only once. After an error that matches `fib
 > [!NOTE]
 > This is the login in FIB's own Node SDK. FIB's website describes a different one, based on OpenID Connect, which this package doesn't support.
 
+## Send a payout
+
+> [!WARNING]
+> Payouts are experimental. FIB has no public docs for them, and its own SDK doesn't have them. The calls come from unofficial packages and haven't been tried with FIB, so they can change or fail. Ask FIB if your business has access to payouts, and test them on the stage server before you send real money.
+
+A payout sends money from your FIB account to an IBAN. It takes two steps: `CreatePayout` prepares it, and `AuthorizePayout` sends the money. They use the same credentials as payments. Save the payout's ID between the two:
+
+```go
+package payouts
+
+import (
+	"net/http"
+
+	fib "github.com/shahabzebare/laravel-go-fib"
+	"go.laravel.com/db"
+	"go.laravel.com/numeric"
+	"go.laravel.com/web"
+)
+
+func Store(r *web.Request) *web.Response {
+	payout, err := fib.From(r).CreatePayout(r, fib.NewPayout{
+		Amount:      numeric.FromInt(5000),
+		Currency:    fib.CurrencyIQD,
+		IBAN:        "IQ23FIQB004073628710001",
+		Description: "Refund for order 1042",
+	})
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	err = db.Table("payouts").Insert(r, db.Values{"payout_id": payout.ID, "status": "created"})
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return web.NoContent()
+}
+
+func Authorize(r *web.Request) *web.Response {
+	id := r.PathValue("payout")
+
+	// Only one request can change the payout from created to authorizing.
+	changed, err := db.Table("payouts").
+		WhereEq("payout_id", id).
+		WhereEq("status", "created").
+		Update(r, db.Values{"status": "authorizing"})
+	if err != nil {
+		return web.Fail(err)
+	}
+	if changed == 0 {
+		return web.NoContent().WithStatus(http.StatusConflict)
+	}
+
+	if err := fib.From(r).AuthorizePayout(r, id); err != nil {
+		return web.Fail(err)
+	}
+
+	return web.NoContent()
+}
+```
+
+Let only people you trust reach these routes, for example with [authorization](https://laravel.com/go/docs/authorization).
+
+> [!IMPORTANT]
+> `AuthorizePayout` moves real money, and FIB has no known call to undo it. Nobody knows what FIB does with a second authorization of the same payout, so make sure that your application sends only one, as the example does.
+
+These are the fields of `fib.NewPayout`. All but `Description` are required:
+
+| Field | Meaning |
+| --- | --- |
+| `Amount` | A [`numeric.Decimal`](https://laravel.com/go/docs/database#dates-times-and-decimals) above zero. Create it from an integer or from text, never from a float |
+| `Currency` | `fib.CurrencyIQD`, `fib.CurrencyUSD` or `fib.CurrencyEUR`. There's no default |
+| `IBAN` | The account that receives the money. The package checks its form and its check digits, so a typing mistake is an error before anything is sent. It can't know whose account it is |
+| `Description` | What the payout is for |
+
+### Check a payout
+
+FIB isn't known to send callbacks for payouts, so ask for the status:
+
+```go
+payout, err := fib.From(r).CheckPayout(r, id)
+if err != nil {
+	return web.Fail(err)
+}
+
+if payout.Status == fib.PayoutAuthorized {
+	// FIB accepted the authorization.
+}
+```
+
+| Status | Meaning |
+| --- | --- |
+| `fib.PayoutCreated` | Nobody has authorized the payout, or FIB hasn't handled the authorization yet |
+| `fib.PayoutAuthorized` | The payout is authorized. `AuthorizedAt` says when |
+| `fib.PayoutFailed` | The payout failed. `FailedAt` says when, and `FailureReason` can say why |
+
+FIB could send another status, so never take one that isn't in this table for a payout that succeeded.
+
+`Amount` is a `*numeric.Decimal`. It's nil when FIB's answer has no amount that can be read, so check that before you use it. Compare amounts with `Equal`, not with `==`. Printing a payout or encoding it as JSON leaves out the `IBAN` and the `FailureReason`, because they can hold personal data.
+
 ## Test your application
 
 Fake FIB with Laravel's own HTTP fake, so your tests never contact FIB. Set the `FIB_` variables for the test too, because an application reads your real `.env` in its tests:
@@ -514,6 +613,27 @@ client.Get("/login/fib/check").AssertNoContent()
 client.AssertDatabaseHas("users", db.Values{"iban": "IQ23FIQB004073628710001"})
 ```
 
+To test a payout, fake its three calls:
+
+```go
+httpclienttest.New(client).
+	Respond("*/openid-connect/token", httpclienttest.JSON(map[string]any{
+		"access_token": "test",
+		"expires_in":   60,
+	})).
+	Respond("*/protected/v1/payouts", httpclienttest.JSON(map[string]any{
+		"payoutId": "payout-1",
+	})).
+	Respond("*/protected/v1/payouts/payout-1/authorize", httpclienttest.Status(200)).
+	Respond("*/protected/v1/payouts/payout-1", httpclienttest.JSON(map[string]any{
+		"status": "AUTHORIZED",
+		"amount": map[string]any{"amount": 5000, "currency": "IQD"},
+	})).
+	PreventStrayRequests()
+```
+
+Test an unknown result too: answer the authorize call with `httpclienttest.Status(503)`, and check that your application doesn't send it again.
+
 ## Develop with a tunnel
 
 FIB can't reach your own computer, so use a tunnel, such as ngrok or Cloudflare Tunnel, that gives it a public address. Put that address and the callback path in `.env`:
@@ -529,20 +649,21 @@ FIB gets the address when you create a payment, so a payment from before the cha
 1. Ask FIB for production credentials. The ones for the stage server are separate. Put them in `FIB_CLIENT_ID` and `FIB_CLIENT_SECRET`, and the ones for the login in `FIB_SSO_CLIENT_ID` and `FIB_SSO_CLIENT_SECRET`.
 2. Set `FIB_ENVIRONMENT=production`, and remove `FIB_BASE_URL` and `FIB_CALLBACK_URL` if you set them while developing.
 3. Set `APP_URL` to your public address, with https.
-4. Run `fib:check` on the server. It should show `Environment: production` and `Server: https://fib.prod.fib.iq`.
+4. If you send payouts, ask FIB if your production credentials allow them.
+5. Run `fib:check` on the server. It should show `Environment: production` and `Server: https://fib.prod.fib.iq`.
 
 ## How calls to FIB work
 
 - **Token.** The package gets FIB's token when it needs one, keeps it in memory, and replaces it 10 seconds before it ends. If FIB refuses a token, the package gets a new one and sends the call once more.
 - **Login.** The two login calls use their own credentials and no token. The package keeps the login's code out of debug logs and traces.
-- **Repeats.** Status checks, requests for a token and for a person's login details are tried up to 3 times within 30 seconds when FIB doesn't answer, or answers `429` or 5xx. Every other call is sent once.
+- **Repeats.** Status checks of payments and payouts, requests for a token and for a person's login details are tried up to 3 times within 30 seconds when FIB doesn't answer, or answers `429` or 5xx. Every other call is sent once.
 
 ## Errors
 
 | Error | When | Status in a handler |
 | --- | --- | --- |
 | `*fib.MissingSettingsError` | A credential isn't set. `Variables` names it | 500 |
-| `*fib.InvalidInputError` | The package refused a value, such as an amount of 0, and sent nothing. `Field` names it | 422 |
+| `*fib.InvalidInputError` | The package refused a value, such as an amount of 0 or a mistyped IBAN, and sent nothing. `Field` names it | 422 |
 | `*fib.APIError` | FIB answered with a failure. It holds the `Status`, FIB's `TraceID` and the `Details` | 502 |
 | `*fib.NoAnswerError` | No answer came. `Reason` says why | 503 |
 | `*fib.InvalidAnswerError` | FIB reported success, but the answer can't be read | 502 |
@@ -572,6 +693,11 @@ FIB's public docs leave some things open. The package relies on these, and they 
 - **A login that isn't confirmed.** FIB doesn't say what it answers while the visitor hasn't confirmed, refuses or runs out of time. The package follows an unofficial one and takes `404`, `202` and an empty answer as "not confirmed yet", and also an answer without any details. A refused login therefore looks like one that still waits, until its time is over. If FIB sends no end time that can be read, `CheckLogin` never says that the login expired.
 - **The person's details.** FIB doesn't say how it writes the date of birth, the phone number or the gender, or whether a customer's IBAN can change. An answer with details but no IBAN is an `*fib.InvalidAnswerError`, because it could match the wrong user.
 - **`RedirectionURL`.** `StartLogin` returns it when FIB sends it, but FIB doesn't say what it's for.
+- **Payouts.** Everything about them comes from three unofficial packages that agree on the calls: the addresses, the fields, the statuses and the currencies. FIB hasn't said how a business gets access.
+- **A payout's amount.** The package sends it as a number, such as `5000` or `12.5`, as the unofficial packages do. FIB could want text instead. It reads both.
+- **A payout's dates.** One unofficial package shows them as text and another as Unix seconds, so the package reads both, to the second.
+- **What `AUTHORIZED` means.** FIB doesn't say if the money has arrived by then, if an authorized payout can still fail, or what happens to a payout that's authorized twice or never.
+- **A payout's limits.** FIB doesn't publish any for the amount or the description, so the package passes on what FIB refuses.
 
 ## Contributing
 

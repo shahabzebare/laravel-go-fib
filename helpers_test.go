@@ -11,6 +11,7 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/numeric"
 
 	fib "github.com/shahabzebare/laravel-go-fib"
 )
@@ -35,11 +36,17 @@ var credentials = laraveltest.Env(map[string]string{
 	"FIB_CLIENT_SECRET": clientSecret,
 })
 
-const paymentID = "4d6f7625-60f7-48e3-82e3-b4592a4eb993"
+const (
+	paymentID = "4d6f7625-60f7-48e3-82e3-b4592a4eb993"
+	payoutID  = "0b1c7a52-3f0e-4c58-9a55-6d1f2e8b7c10"
+	// testIBAN is made up, and its check digits are right.
+	testIBAN = "IQ23FIQB004073628710001"
+)
 
-// ok answers every payment call with success.
+// ok answers every payment and payout call with success.
 var ok = httpclienttest.JSON(map[string]any{
 	"paymentId": paymentID,
+	"payoutId":  payoutID,
 	"status":    "UNPAID",
 	"amount":    map[string]any{"amount": 5000, "currency": "IQD"},
 })
@@ -63,12 +70,23 @@ var writes = map[string]func(context.Context, *fib.Client) error{
 	"create": create,
 	"cancel": func(ctx context.Context, client *fib.Client) error { return client.CancelPayment(ctx, paymentID) },
 	"refund": func(ctx context.Context, client *fib.Client) error { return client.RefundPayment(ctx, paymentID) },
+	"create payout": func(ctx context.Context, client *fib.Client) error {
+		_, err := client.CreatePayout(ctx, fib.NewPayout{Amount: numeric.FromInt(5000), Currency: fib.CurrencyIQD, IBAN: testIBAN})
+
+		return err
+	},
+	"authorize payout": func(ctx context.Context, client *fib.Client) error { return client.AuthorizePayout(ctx, payoutID) },
 }
 
-// calls holds every payment call.
+// calls holds every payment and payout call.
 var calls = func() map[string]func(context.Context, *fib.Client) error {
 	all := maps.Clone(writes)
 	all["check"] = check
+	all["check payout"] = func(ctx context.Context, client *fib.Client) error {
+		_, err := client.CheckPayout(ctx, payoutID)
+
+		return err
+	}
 
 	return all
 }()
@@ -82,7 +100,7 @@ func newFIB(t testing.TB, answer httpclienttest.Answer, with ...laraveltest.Opti
 	app := newApp(t, client, append([]laraveltest.Option{credentials}, with...)...)
 	fake := httpclienttest.New(app).
 		Respond("*/openid-connect/token", newTokens(60)).
-		Respond("*/protected/v1/payments*", answer).
+		Respond("*/protected/v1/pay*", answer).
 		PreventStrayRequests()
 
 	return client, app, fake

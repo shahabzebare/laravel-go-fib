@@ -177,7 +177,7 @@ var statusCall = call{operation: "payment status", method: http.MethodGet, path:
 
 // CheckPayment asks FIB for the status of a payment.
 func (c *Client) CheckPayment(ctx context.Context, id string) (*Payment, error) {
-	res, err := c.sendForPayment(ctx, id, statusCall)
+	res, err := c.sendWithID(ctx, "payment ID", id, statusCall)
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +216,7 @@ func (c *Client) CheckPayment(ctx context.Context, id string) (*Payment, error) 
 // when the error matches [ErrResultUnknown], check the status before you
 // cancel again.
 func (c *Client) CancelPayment(ctx context.Context, id string) error {
-	_, err := c.sendForPayment(ctx, id, call{operation: "cancel payment", method: http.MethodPost, path: "/protected/v1/payments/{id}/cancel"})
+	_, err := c.sendWithID(ctx, "payment ID", id, call{operation: "cancel payment", method: http.MethodPost, path: "/protected/v1/payments/{id}/cancel"})
 
 	return err
 }
@@ -227,15 +227,16 @@ func (c *Client) CancelPayment(ctx context.Context, id string) error {
 // when the error matches [ErrResultUnknown], check the status before you
 // refund again.
 func (c *Client) RefundPayment(ctx context.Context, id string) error {
-	_, err := c.sendForPayment(ctx, id, call{operation: "refund payment", method: http.MethodPost, path: "/protected/v1/payments/{id}/refund"})
+	_, err := c.sendWithID(ctx, "payment ID", id, call{operation: "refund payment", method: http.MethodPost, path: "/protected/v1/payments/{id}/refund"})
 
 	return err
 }
 
-// sendForPayment sends a call whose path holds the ID of a payment.
-func (c *Client) sendForPayment(ctx context.Context, id string, call call) (*httpclient.Response, error) {
+// sendWithID sends a call whose path holds an ID. The field names the ID in
+// errors.
+func (c *Client) sendWithID(ctx context.Context, field, id string, call call) (*httpclient.Response, error) {
 	if !isID(id) {
-		return nil, &InvalidInputError{Field: "payment ID", Problem: "must be 1 to 128 letters, digits, - or _"}
+		return nil, &InvalidInputError{Field: field, Problem: "must be 1 to 128 letters, digits, - or _"}
 	}
 	call.parameters = []any{"id", id}
 
@@ -244,7 +245,7 @@ func (c *Client) sendForPayment(ctx context.Context, id string, call call) (*htt
 
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
-// isID reports whether id can be the ID of a payment. Every ID is checked
+// isID reports whether id can be the ID of a payment or a payout. Every ID is checked
 // before it goes into an address.
 func isID(id string) bool { return idPattern.MatchString(id) }
 
