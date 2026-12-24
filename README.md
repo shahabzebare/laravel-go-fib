@@ -3,13 +3,13 @@
 A package that connects [Laravel Go](https://laravel.com/go/docs) applications to the First Iraqi Bank (FIB) API. It's unofficial: FIB didn't make it and doesn't endorse it.
 
 > [!WARNING]
-> This package is under construction. It connects to FIB and checks your credentials, but it can't take payments yet, and there's no release.
+> This package is under construction. It can create, check, cancel and refund payments, but it doesn't receive FIB's callbacks yet, and there's no release.
 
 ## Planned
 
 | Version | What it adds |
 | --- | --- |
-| 0.1 | Create, check, cancel and refund payments, and receive FIB's callbacks |
+| 0.1 | Receive FIB's callbacks, and tell your application when a payment changes |
 | 0.2 | Login with FIB |
 | 0.3 | Payouts, marked experimental |
 
@@ -58,7 +58,7 @@ These are all the settings:
 | `FIB_CALLBACK_PATH` | `/fib/callback` | Where your application will receive FIB's callbacks |
 | `FIB_CALLBACK_URL` | `APP_URL` and the path | The full public address of that path, such as a tunnel's while you develop |
 
-The two callback settings are read and checked, but nothing uses them until the package can take payments.
+The package sends the callback address to FIB with each payment. It comes from your settings and never from a request, so a visitor can't redirect FIB's callbacks. The route that receives them isn't built yet, so for now FIB gets a `404` there.
 
 Your application starts without credentials, and the first call to FIB then returns an error that names the missing variable. A wrong value, such as an unknown environment, stops the application at startup.
 
@@ -84,21 +84,166 @@ laravel fib:check
 
 The command shows which FIB server your application uses, and asks FIB for a token to find out if the credentials work. It never shows the credentials. When the check fails, it says why and exits with status 1.
 
+## Take a payment
+
+Create the payment, save its ID with the order, and show the customer how to pay:
+
+```go
+package payments
+
+import (
+	"html/template"
+	"time"
+
+	fib "github.com/shahabzebare/laravel-go-fib"
+	"go.laravel.com/web"
+)
+
+func Store(r *web.Request) *web.Response {
+	payment, err := fib.From(r).CreatePayment(r, fib.NewPayment{
+		Amount:      5000,
+		Description: "Order #1042",
+		ExpiresIn:   15 * time.Minute,
+	})
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	// Save payment.ID with the order here.
+
+	return web.View("pay", map[string]any{
+		"QRCode":       template.URL(payment.QRCode),
+		"ReadableCode": payment.ReadableCode,
+		"AppLink":      payment.PersonalAppLink,
+	})
+}
+```
+
+```html
+<!-- resources/views/pay.html -->
+
+<img src="{{.QRCode}}" alt="Scan this code with the FIB app">
+<p>Or type this code into the FIB app: {{.ReadableCode}}</p>
+<a href="{{.AppLink}}">Open the FIB app</a>
+```
+
+`QRCode` is an image as a data URL. Go's templates block those, so wrap it in `template.URL` as above. `BusinessAppLink` and `CorporateAppLink` open FIB's other two apps, and `ValidUntil` is when the payment expires.
+
+These are the fields of `fib.NewPayment`. Only `Amount` is required:
+
+| Field | Meaning |
+| --- | --- |
+| `Amount` | Whole Iraqi dinars, as an integer |
+| `Description` | What the customer sees in the FIB app, up to 50 characters. A longer text is an error |
+| `RedirectURI` | Where the customer goes after paying |
+| `ExpiresIn` | How long the payment can be paid |
+| `RefundableFor` | How long the payment can be refunded |
+| `ExtraData` | A list of your own keys and values |
+| `Category` | The kind of payment, such as `fib.CategoryEcommerce`. FIB doesn't document it |
+
+FIB has limits of its own, such as for the shortest `ExpiresIn`. The package doesn't guess them: FIB refuses the payment, and you get its answer as an `*fib.APIError`.
+
+## Check a payment
+
+```go
+payment, err := fib.From(r).CheckPayment(r, order.PaymentID)
+if err != nil {
+	return web.Fail(err)
+}
+
+if payment.Status == fib.StatusPaid && payment.Amount == order.Total {
+	// Mark the order as paid.
+}
+```
+
+| Status | Meaning |
+| --- | --- |
+| `fib.StatusUnpaid` | The customer hasn't paid yet |
+| `fib.StatusPaid` | The customer paid |
+| `fib.StatusDeclined` | The payment failed, expired or was canceled. `DecliningReason` says which |
+| `fib.StatusRefundRequested` | FIB accepted a refund and is working on it |
+| `fib.StatusRefunded` | The money went back |
+
+FIB could add a status, so mark an order as paid only for `fib.StatusPaid`.
+
+`PaidBy` holds the payer's name and IBAN once someone has paid. Because that's personal data, printing the payment or encoding it as JSON leaves them out. Read `PaidBy.Name` and `PaidBy.IBAN` when you need them.
+
+## Cancel and refund
+
+You can cancel a payment until someone pays it, and refund it afterwards:
+
+```go
+err := fib.From(r).CancelPayment(r, order.PaymentID)
+
+err = fib.From(r).RefundPayment(r, order.PaymentID)
+```
+
+A refund always returns the full amount. No error means that FIB accepted the request, not that the money is back: the status becomes `fib.StatusRefundRequested` first, and `fib.StatusRefunded` later.
+
+## When the result is unknown
+
+The package sends each create, cancel and refund only once, because sending one again could do it twice. If FIB doesn't answer, or fails while it works on the call, nobody knows if it went through. The error then matches `fib.ErrResultUnknown`:
+
+```go
+err := fib.From(r).RefundPayment(r, order.PaymentID)
+if errors.Is(err, fib.ErrResultUnknown) {
+	// Check the payment's status before you refund it again.
+}
+```
+
+After an unknown cancel or refund, check the status before you try again. After an unknown create, you can create a new payment, because the customer never saw the first one.
+
+## Test your application
+
+Fake FIB with Laravel's own HTTP fake, so your tests never contact FIB. Give the application made-up credentials, or its calls fail before they're sent:
+
+```go
+func TestACustomerCanPay(t *testing.T) {
+	client := laraveltest.New(t, bootstrap.Options(), laraveltest.Env(map[string]string{
+		"FIB_CLIENT_ID":     "test",
+		"FIB_CLIENT_SECRET": "test",
+	}))
+	httpclienttest.New(client).
+		Respond("*/openid-connect/token", httpclienttest.JSON(map[string]any{
+			"access_token": "test",
+			"expires_in":   60,
+		})).
+		Respond("*/protected/v1/payments", httpclienttest.JSON(map[string]any{
+			"paymentId":    "payment-1",
+			"readableCode": "S3LE-NZ2S-ZNGF",
+		})).
+		Respond("*/protected/v1/payments/payment-1/status", httpclienttest.JSON(map[string]any{
+			"status": "PAID",
+			"amount": map[string]any{"amount": 5000, "currency": "IQD"},
+		})).
+		PreventStrayRequests()
+
+	// ...
+}
+```
+
 ## How calls to FIB work
 
 - **Token.** The package gets FIB's token when it needs one, keeps it in memory, and replaces it 10 seconds before it ends. If FIB refuses a token, the package gets a new one and sends the call once more.
-- **Repeats.** Requests for a token are tried up to 3 times when FIB doesn't answer, or answers `429` or 5xx.
+- **Repeats.** Status checks and requests for a token are tried up to 3 times within 30 seconds when FIB doesn't answer, or answers `429` or 5xx. Every other call is sent once.
 
 ## Errors
 
 | Error | When | Status in a handler |
 | --- | --- | --- |
 | `*fib.MissingSettingsError` | A credential isn't set. `Variables` names it | 500 |
+| `*fib.InvalidInputError` | The package refused a value, such as an amount of 0, and sent nothing. `Field` names it | 422 |
 | `*fib.APIError` | FIB answered with a failure. It holds the `Status`, FIB's `TraceID` and the `Details` | 502 |
 | `*fib.NoAnswerError` | No answer came. `Reason` says why | 503 |
 | `*fib.InvalidAnswerError` | FIB reported success, but the answer can't be read | 502 |
 
 The messages of these errors never hold your credentials, a token or the text of FIB's answer, so they're safe to log. `Details` holds FIB's own text, which could name a customer, so don't log it. Give FIB's support the `TraceID` when you ask about a request.
+
+## What FIB hasn't confirmed
+
+- **Limits.** FIB doesn't publish its limits for the amount, `ExpiresIn`, `RefundableFor` and `ExtraData`.
+- **Refunds and categories.** FIB's own SDK has the refund call, but its public docs don't. The categories come only from unofficial packages.
+- **Amounts.** FIB's docs send the amount as text and its SDK sends a number. The package sends a number, and reads both.
 
 ## Versions
 

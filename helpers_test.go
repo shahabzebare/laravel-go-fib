@@ -1,7 +1,9 @@
 package fib_test
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,6 +35,44 @@ var credentials = laraveltest.Env(map[string]string{
 	"FIB_CLIENT_SECRET": clientSecret,
 })
 
+const paymentID = "4d6f7625-60f7-48e3-82e3-b4592a4eb993"
+
+// ok answers every payment call with success.
+var ok = httpclienttest.JSON(map[string]any{
+	"paymentId": paymentID,
+	"status":    "UNPAID",
+	"amount":    map[string]any{"amount": 5000, "currency": "IQD"},
+})
+
+// check sends the call that's safe to repeat.
+func check(ctx context.Context, client *fib.Client) error {
+	_, err := client.CheckPayment(ctx, paymentID)
+
+	return err
+}
+
+// create sends a call that must not be repeated.
+func create(ctx context.Context, client *fib.Client) error {
+	_, err := client.CreatePayment(ctx, fib.NewPayment{Amount: 5000})
+
+	return err
+}
+
+// writes holds every call that must not be repeated.
+var writes = map[string]func(context.Context, *fib.Client) error{
+	"create": create,
+	"cancel": func(ctx context.Context, client *fib.Client) error { return client.CancelPayment(ctx, paymentID) },
+	"refund": func(ctx context.Context, client *fib.Client) error { return client.RefundPayment(ctx, paymentID) },
+}
+
+// calls holds every payment call.
+var calls = func() map[string]func(context.Context, *fib.Client) error {
+	all := maps.Clone(writes)
+	all["check"] = check
+
+	return all
+}()
+
 // newFIB returns an application with credentials, and a fake FIB that hands
 // out the tokens token-1, token-2 and so on, and gives answer to other calls.
 func newFIB(t testing.TB, answer httpclienttest.Answer, with ...laraveltest.Option) (*fib.Client, *laraveltest.Client, *httpclienttest.Fake) {
@@ -42,7 +82,7 @@ func newFIB(t testing.TB, answer httpclienttest.Answer, with ...laraveltest.Opti
 	app := newApp(t, client, append([]laraveltest.Option{credentials}, with...)...)
 	fake := httpclienttest.New(app).
 		Respond("*/openid-connect/token", newTokens(60)).
-		Respond("*/things*", answer).
+		Respond("*/protected/v1/payments*", answer).
 		PreventStrayRequests()
 
 	return client, app, fake

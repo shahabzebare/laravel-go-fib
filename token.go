@@ -120,7 +120,7 @@ func (c *connection) fetchToken(ctx context.Context) (token, error) {
 		ExpiresIn   int64  `json:"expires_in"`
 	}]()
 	if err != nil || !isToken(answer.AccessToken) {
-		return token{}, &InvalidAnswerError{Operation: tokenCall.operation, Status: res.Status}
+		return token{}, invalidAnswer(res, tokenCall)
 	}
 	lifetime := time.Duration(min(max(answer.ExpiresIn, 0), int64(maxLifetime/time.Second))) * time.Second
 

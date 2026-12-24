@@ -13,8 +13,9 @@ import (
 )
 
 // ErrResultUnknown matches, with errors.Is, an error after which FIB may or may
-// not have done what the call asked. Check the status before you send a cancel,
-// a refund or an authorization again.
+// not have done what the call asked. After a cancel or a refund, check the
+// status before you send it again. After a create, a new payment is safe,
+// because the customer never saw the first one.
 var ErrResultUnknown = errors.New("fib: the result is unknown")
 
 // MissingSettingsError means that a call to FIB needs credentials that the
@@ -28,9 +29,24 @@ func (e *MissingSettingsError) Error() string {
 	return "fib: set " + strings.Join(e.Variables, " and ") + " to call FIB"
 }
 
+// InvalidInputError means that the package refused a value, and sent nothing to
+// FIB.
+type InvalidInputError struct {
+	// Field names the value, such as "amount".
+	Field string
+	// Problem says what's wrong. It never quotes the value.
+	Problem string
+}
+
+func (e *InvalidInputError) Error() string { return "fib: the " + e.Field + " " + e.Problem }
+
+// StatusCode is the status that an application answers with when a handler
+// fails with the error.
+func (e *InvalidInputError) StatusCode() int { return http.StatusUnprocessableEntity }
+
 // APIError means that FIB answered a call with a failure.
 type APIError struct {
-	// Operation is the call that failed, such as "token".
+	// Operation is the call that failed, such as "create payment".
 	Operation string
 	// Status is the HTTP status of FIB's answer.
 	Status int
@@ -89,7 +105,7 @@ func (e *APIError) Is(target error) bool { return e.unknown && target == ErrResu
 
 // NoAnswerError means that no answer came from FIB.
 type NoAnswerError struct {
-	// Operation is the call that failed, such as "token".
+	// Operation is the call that failed, such as "create payment".
 	Operation string
 	// Reason says why no answer came, such as "it timed out".
 	Reason string
@@ -121,19 +137,33 @@ func (e *NoAnswerError) Unwrap() error { return e.cause }
 // InvalidAnswerError means that FIB reported success with an answer that the
 // package can't read.
 type InvalidAnswerError struct {
-	// Operation is the call that failed, such as "token".
+	// Operation is the call that failed, such as "create payment".
 	Operation string
 	// Status is the HTTP status of FIB's answer.
 	Status int
+
+	unknown bool
 }
 
 func (e *InvalidAnswerError) Error() string {
-	return fmt.Sprintf("fib: FIB answered the %s request with status %d and a body that can't be read", e.Operation, e.Status)
+	message := fmt.Sprintf("fib: FIB answered the %s request with status %d and a body that can't be read", e.Operation, e.Status)
+	if e.unknown {
+		message += ", so the result is unknown"
+	}
+
+	return message
 }
 
 // StatusCode is the status that an application answers with when a handler
 // fails with the error.
 func (e *InvalidAnswerError) StatusCode() int { return http.StatusBadGateway }
+
+// Is reports whether target is [ErrResultUnknown] and the result is unknown.
+func (e *InvalidAnswerError) Is(target error) bool { return e.unknown && target == ErrResultUnknown }
+
+func invalidAnswer(res *httpclient.Response, call call) *InvalidAnswerError {
+	return &InvalidAnswerError{Operation: call.operation, Status: res.Status, unknown: !call.repeatable}
+}
 
 // translate turns an error of the HTTP client into one of the package's own.
 // The client's errors quote the start of FIB's answer, so they're never
