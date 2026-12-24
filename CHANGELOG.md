@@ -6,4 +6,8 @@ This file lists every notable change to this package. The format follows [Keep a
 
 ### Added
 
-- An empty package that a Laravel Go application can install with `fib.New()` and reach with `fib.From`.
+- A package that a Laravel Go application can install with `fib.New()` and reach with `fib.From`.
+- Settings from the environment or from functions passed to `fib.New`, checked when the application starts.
+- FIB's token, kept in memory, shared between calls and renewed before it ends.
+- The package's own errors, which keep credentials and personal data out of logs.
+- The `fib:check` command, which shows the FIB server and checks the credentials.
