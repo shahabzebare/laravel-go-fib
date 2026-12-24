@@ -173,10 +173,11 @@ func (c *Client) CreatePayment(ctx context.Context, payment NewPayment) (*Create
 	}, nil
 }
 
+var statusCall = call{operation: "payment status", method: http.MethodGet, path: "/protected/v1/payments/{id}/status", repeatable: true}
+
 // CheckPayment asks FIB for the status of a payment.
 func (c *Client) CheckPayment(ctx context.Context, id string) (*Payment, error) {
-	check := call{operation: "payment status", method: http.MethodGet, path: "/protected/v1/payments/{id}/status", repeatable: true}
-	res, err := c.sendForPayment(ctx, id, check)
+	res, err := c.sendForPayment(ctx, id, statusCall)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +197,7 @@ func (c *Client) CheckPayment(ctx context.Context, id string) (*Payment, error) 
 	// Applications compare the amount with the order's, so an answer without
 	// one in dinars is an error, never an amount of 0.
 	if err != nil || answer.Status == "" || !answer.Amount.Amount.known || answer.Amount.Currency != currency {
-		return nil, invalidAnswer(res, check)
+		return nil, invalidAnswer(res, statusCall)
 	}
 
 	return &Payment{
