@@ -11,7 +11,7 @@ description: Installs, configures, checks or updates laravel-go-fib, the unoffic
 
 - **Never ask for the FIB credentials.** Don't ask the developer to paste a client ID or secret in the chat, and don't write one into a file, a command or a test. The developer types them into `.env`. If they paste one anyway, don't repeat it, and suggest that they ask FIB for a new secret.
 - **Don't print `.env`.** Check whether a variable exists with the commands below, which never show a value.
-- **Use only what the installed version has.** Its README lists that. Don't guess a method, a setting or a FIB endpoint.
+- **Use only what the installed version has.** Its README and `docs` folder describe that. Don't guess a method, a setting or a FIB endpoint.
 - **Stay on the stage server.** Set `FIB_ENVIRONMENT=production` only when the developer asks for it.
 
 ## 1. Check the application
@@ -23,7 +23,7 @@ grep -n "laravel-go-fib" go.mod bootstrap/app.go
 ```
 
 - Go must be 1.27 or newer.
-- `go.laravel.com` must be v0.5.x. If it isn't listed, this isn't a Laravel Go application, so stop and tell the developer. The package doesn't work with Laravel for PHP.
+- `go.laravel.com` must be v0.5.0 or newer. If it isn't listed, this isn't a Laravel Go application, so stop and tell the developer. The package doesn't work with Laravel for PHP.
 - If `go.laravel.com` is older than v0.5.0, stop and ask the developer first. `go get` in step 2 would upgrade the framework without a question, and that can break the application. The `upgrading-laravel-go` skill does the upgrade properly.
 - If the last command finds the package in both files, it's already installed. Go to step 4.
 
@@ -79,7 +79,7 @@ Then make sure that Git ignores `.env`. This must print `.env`:
 git check-ignore .env
 ```
 
-Those two are the only settings that payments need. The others have defaults, and the README's Settings section lists them. Add one only when the developer needs it.
+Those two are the only settings that payments need. The others have defaults, and the package's `docs/installation-and-setup.md` lists them. Add one only when the developer needs it.
 
 If the developer wants visitors to log in with FIB, add empty entries for `FIB_SSO_CLIENT_ID` and `FIB_SSO_CLIENT_SECRET` in the same way. FIB gives separate credentials for that, and the developer types them in too. `fib:check` doesn't check them.
 
@@ -122,13 +122,13 @@ Don't call the setup finished until `fib:check` says that FIB accepted the crede
 
 ## Using the package
 
-Before you write code that uses the package, read the README that belongs to the installed version. This prints its directory:
+Before you write code that uses the package, read the README and the page of the `docs` folder that covers your task, from the installed version. This prints its directory:
 
 ```shell
 go list -m -f '{{.Dir}}' github.com/shahabzebare/laravel-go-fib
 ```
 
-If the README doesn't describe a feature, the installed version doesn't have it. Tell the developer that, and don't call FIB's API directly to fill the gap.
+If they don't describe a feature, the installed version doesn't have it. Tell the developer that, and don't call FIB's API directly to fill the gap.
 
 ## Updating
 
