@@ -13,7 +13,17 @@ permissions:
 
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    name: tests (${{ matrix.os }}, Laravel Go ${{ matrix.laravel }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        # The oldest supported version, as in go.mod, and the newest.
+        laravel: [oldest, newest]
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
 
@@ -21,9 +31,13 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # The weekly run checks the package against the newest framework release.
+      - name: Check the module files
+        run: |
+          go mod tidy -diff
+          go mod verify
+
       - name: Use the newest framework release
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        if: matrix.laravel == 'newest'
         run: |
           go get go.laravel.com@latest
           go mod tidy

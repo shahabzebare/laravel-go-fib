@@ -21,4 +21,6 @@ This file lists every notable change to this package. The format follows [Keep a
 - The `fib:check` command, which shows the FIB server and checks the credentials.
 - Payments: `CreatePayment`, `CheckPayment`, `CancelPayment` and `RefundPayment`. Only status checks are repeated, and `ErrResultUnknown` says when FIB may have acted on a call that failed.
 - The `fib.callback` route, which receives FIB's callbacks and checks each one with FIB, and `SyncPayment` for when a callback doesn't come. Both send the `PaymentUpdated` event with FIB's own answer.
+- Laravel Go 0.6 and 0.7 are tested as well as 0.5.
+- Guides in the `docs` folder, a shorter README, and a security policy.
 - The `installing-laravel-go-fib` skill, which a coding agent follows to install the package in an application.
